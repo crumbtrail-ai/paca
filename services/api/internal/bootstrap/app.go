@@ -807,7 +807,7 @@ func New(cfg *config.Config) (*App, error) {
 			handler.WithSprintDefaultTaskStatuses(taskService),
 		),
 		View:       handler.NewViewHandler(viewService).WithViewListScoper(authorizer),
-		Attachment: handler.NewAttachmentHandler(attachmentService, fileService, activityService),
+		Attachment: handler.NewAttachmentHandler(attachmentService, fileService),
 		Document: handler.NewDocumentHandler(docService, docActivityService).
 			WithPublicURL(cfg.Server.PublicURL).
 			WithDocListScoper(authorizer).
