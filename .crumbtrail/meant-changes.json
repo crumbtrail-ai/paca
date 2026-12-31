@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "meant": [
+    {
+      "because": "Every task now carries the number of people assigned to it",
+      "at": {
+        "GET /api/v1/projects/*/tasks": [
+          "data.items[].assignee_count"
+        ],
+        "GET /api/v1/projects/*/tasks/*": [
+          "data.assignee_count"
+        ],
+        "GET /api/v1/projects/*/tasks/by-number/*": [
+          "data.assignee_count"
+        ],
+        "GET /api/v1/projects/*/tasks/view": [
+          "data.cells[].items[].assignee_count"
+        ],
+        "GET /api/v1/tasks/by-key/*": [
+          "data.assignee_count"
+        ],
+        "GET /api/v1/users/me/tasks": [
+          "data.items[].assignee_count"
+        ],
+        "GET /api/v1/users/me/waiting-tasks": [
+          "data.items[].assignee_count"
+        ],
+        "PATCH /api/v1/projects/*/tasks/*": [
+          "data.assignee_count"
+        ],
+        "POST /api/v1/projects/*/tasks": [
+          "data.assignee_count"
+        ],
+        "POST /api/v1/projects/*/tasks/bulk-update": [
+          "data.updated[].assignee_count"
+        ]
+      }
+    }
+  ]
+}
