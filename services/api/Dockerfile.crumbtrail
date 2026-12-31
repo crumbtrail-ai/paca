@@ -4,7 +4,8 @@
 # request ran. Never build the live image with it.
 FROM golang:1.26-alpine AS builder
 
-WORKDIR /build
+# The same folders as in the repository: a check matches files by their path.
+WORKDIR /src/services/api
 
 COPY go.mod go.sum ./
 RUN go mod download
@@ -19,7 +20,7 @@ RUN addgroup -S -g 101 app && adduser -S -u 100 app -G app
 
 WORKDIR /app
 
-COPY --from=builder /build/api .
+COPY --from=builder /src/services/api/api .
 COPY --from=builder /crumbtrail-built/needs.json /crumbtrail-built/needs.json
 COPY docker-entrypoint.sh /usr/local/bin/
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh && chown app:app /app/api
