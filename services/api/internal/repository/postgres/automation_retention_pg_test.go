@@ -81,17 +81,18 @@ func TestListDueDateCandidates_OffsetAndExclusions(t *testing.T) {
 		return true
 	}
 
-	// No offset: fires once the due date (midnight) has passed.
+	// No offset: fires on the due date, not for a task whose date is long past.
+	_ = overdue
 	autoID, nodeID := newDueDateTrigger(t, f, 0)
 	pgExec(t, f.db, `INSERT INTO automation_due_date_fires (node_id, automation_id, task_id) VALUES ($1,$2,$3)`, nodeID, autoID, fired)
-	if got, want := candidates(nodeID), sorted(overdue, dueToday); !equal(got, want) {
-		t.Fatalf("offset 0: got %v, want overdue + due today %v", got, want)
+	if got, want := candidates(nodeID), sorted(dueToday); !equal(got, want) {
+		t.Fatalf("offset 0: got %v, want due today %v", got, want)
 	}
 
-	// Two days of lead time (negative offset): tomorrow's task is due as well.
-	_, leadNode := newDueDateTrigger(t, f, -2*24*60)
-	if got, want := candidates(leadNode), sorted(overdue, dueToday, dueTomorrow, fired); !equal(got, want) {
-		t.Fatalf("offset -2d: got %v, want %v", got, want)
+	// One day of lead time (negative offset): tomorrow's task is the one.
+	_, leadNode := newDueDateTrigger(t, f, -24*60)
+	if got, want := candidates(leadNode), sorted(dueTomorrow); !equal(got, want) {
+		t.Fatalf("offset -1d: got %v, want %v", got, want)
 	}
 
 	// Two days of grace (positive offset): nothing here is that late yet.
