@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "dockerfile": "services/api/Dockerfile.crumbtrail",
+  "files": ["STORAGE_ENDPOINT"],
+  "freshSecrets": ["JWT_SECRET"]
+}
