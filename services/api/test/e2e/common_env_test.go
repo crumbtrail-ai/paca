@@ -248,10 +248,7 @@ func newE2EEnv(t *testing.T, mutate ...func(*e2eOptions)) *e2eEnv {
 	roleService := rolesvc.New(roleRepo, authorizer, authorizer, authorizer.Registry(), authorizer.Schema())
 	refreshStore := redisRepo.NewRefreshTokenStore(redisClient)
 	authService := authsvc.New(userRepo, tm, refreshStore, e2eRefreshTTL, e2eRefreshSessionTTL)
-	tm.WithRevocationCheck(refreshStore.IsFamilyRevoked)
-	userService := usersvc.New(userRepo, e2eActionsReader{authorizer}).
-		WithSessionRevoker(authService).
-		WithPasswordSetTokenRepo(pgRepo.NewPasswordSetTokenRepository(db))
+	userService := usersvc.New(userRepo, e2eActionsReader{authorizer})
 	agentRepo := pgRepo.NewAgentRepository(db)
 	projectRepo := pgRepo.NewProjectRepository(db)
 	taskRepo := pgRepo.NewTaskRepository(db)
