@@ -265,7 +265,7 @@ func authenticate(w http.ResponseWriter, r *http.Request, tm *jwttoken.Manager, 
 			return r, false
 		}
 		p := Principal{AccountID: key.AccountID, Kind: key.AccountKind, Method: MethodAPIKey}
-		return withPrincipal(r, p, nil), true
+		return withPrincipal(crumbtrailKeyUsed(r, key.ID), p, nil), true
 	}
 
 	claims, err := tm.Verify(tokenStr)

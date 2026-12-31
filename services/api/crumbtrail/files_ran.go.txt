@@ -2,7 +2,8 @@ package http
 
 // Put beside Go's own net/http by a check's build alone (crumbtrail_build.go): writes down which files of the app each request ran, in the
 // folder CRUMBTRAIL_FILES_RAN_DIR names (docs/specs/app-piece-contract.md, part 4). Without that variable it does nothing. While requests
-// overlap, each is told with what the others ran as well: too many is safe, one missing is not.
+// overlap, each is told with what the others ran as well: too many is safe, one missing is not. In the build with a change it is
+// CRUMBTRAIL_LINES_RAN_DIR instead, and the lines of the changed files (part 5).
 //
 // Beside that it tells CRUMBTRAIL_OUTSIDE_PROXY, which answers for the outside services, which request a call is made for: as the user of
 // the proxy, as the hooks of other languages do. A request goes along with its context and with every goroutine started for it, so a call
@@ -12,6 +13,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	icov "internal/coverage"
@@ -23,8 +25,10 @@ import (
 	"runtime/coverage"
 	"runtime/pprof"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unsafe"
 )
 
@@ -40,10 +44,33 @@ var crumbtrail struct {
 	// Files that ran before the first request: routes, settings. All requests stand on them.
 	first map[string]bool
 	ready bool
+	// In the build with a change: where it is written which lines of the changed files ran, and what is known of them.
+	lines string
+	units map[crumbtrailFunc][]icov.CoverableUnit
+	code  map[string]crumbtrailCode
+	told  map[string]map[int]bool
+}
+
+type crumbtrailCode struct {
+	At    []int
+	Names map[int]string
 }
 
 func init() {
 	crumbtrail.dir = os.Getenv("CRUMBTRAIL_FILES_RAN_DIR")
+	if dir := os.Getenv("CRUMBTRAIL_LINES_RAN_DIR"); dir != "" {
+		// Go counts for one of the two at a time.
+		var random [8]byte
+		rand.Read(random[:])
+		crumbtrail.dir, crumbtrail.lines = "", filepath.Join(dir, "lines-"+hex.EncodeToString(random[:])+".info")
+		go func() {
+			// Work that is of no request.
+			for {
+				time.Sleep(time.Second)
+				crumbtrailLines()
+			}
+		}()
+	}
 	if crumbtrailOutside != "" {
 		// Requests would share one HTTP/2 connection to a service, and all its calls would count for the first of them.
 		os.Setenv("GODEBUG", strings.TrimPrefix(os.Getenv("GODEBUG")+",http2client=0", ","))
@@ -93,6 +120,9 @@ func crumbtrailServe(h Handler, w ResponseWriter, r *Request) {
 	if crumbtrailOutside != "" && id != "" {
 		defer crumbtrailGoes(r, id)()
 	}
+	if crumbtrail.lines != "" {
+		defer crumbtrailLines()
+	}
 	if crumbtrail.dir == "" {
 		h.ServeHTTP(w, r)
 		return
@@ -124,11 +154,25 @@ func crumbtrailBegin() {
 	var told struct {
 		Module, Dir string
 		Needs       map[string][]string
+		Lines       map[string]crumbtrailCode
 	}
 	if text, err := os.ReadFile(filepath.Join(CRUMBTRAIL_BUILT, "needs.json")); err != nil || json.Unmarshal(text, &told) != nil {
 		return
 	}
 	crumbtrail.needs = told.Needs
+	changed := map[string]bool{}
+	if crumbtrail.lines != "" {
+		crumbtrail.units, crumbtrail.code, crumbtrail.told = map[crumbtrailFunc][]icov.CoverableUnit{}, map[string]crumbtrailCode{}, map[string]map[int]bool{}
+		names, _ := os.ReadFile(filepath.Join(filepath.Dir(crumbtrail.lines), "changed"))
+		for _, name := range strings.Split(string(names), "\n") {
+			changed[filepath.Base(name)] = true
+		}
+		for file, code := range told.Lines {
+			if changed[filepath.Base(file)] {
+				crumbtrail.code[file] = code
+			}
+		}
+	}
 	at, err := os.MkdirTemp("", "crumbtrail-")
 	if err != nil {
 		return
@@ -165,9 +209,87 @@ func crumbtrailBegin() {
 				file = filepath.Join(told.Dir, filepath.FromSlash(rest))
 			}
 			crumbtrail.of[crumbtrailFunc{p, n}] = file
+			if _, ok := crumbtrail.code[file]; ok {
+				crumbtrail.units[crumbtrailFunc{p, n}] = append([]icov.CoverableUnit(nil), one.Units...)
+			}
 		}
 	}
-	crumbtrail.first = crumbtrailRan()
+	if crumbtrail.lines == "" {
+		crumbtrail.first = crumbtrailRan()
+	}
+}
+
+// crumbtrailLines writes down which lines of the changed files ran since the last time, in the usual form of a coverage report (LCOV). The
+// first time it lists all that can run.
+func crumbtrailLines() {
+	crumbtrail.Lock()
+	defer crumbtrail.Unlock()
+	if !crumbtrail.ready {
+		crumbtrail.ready = true
+		crumbtrailBegin()
+	}
+	if len(crumbtrail.code) == 0 {
+		return
+	}
+	var held bytes.Buffer
+	if coverage.WriteCounters(&held) != nil {
+		return
+	}
+	read, err := decodecounter.NewCounterDataReader("counters", bytes.NewReader(held.Bytes()))
+	if err != nil {
+		return
+	}
+	ran := map[string][]icov.CoverableUnit{}
+	for {
+		var one decodecounter.FuncPayload
+		if ok, err := read.NextFunc(&one); err != nil || !ok {
+			break
+		}
+		at := crumbtrailFunc{one.PkgIdx, one.FuncIdx}
+		for i, unit := range crumbtrail.units[at] {
+			if i < len(one.Counters) && one.Counters[i] > 0 {
+				ran[crumbtrail.of[at]] = append(ran[crumbtrail.of[at]], unit)
+			}
+		}
+	}
+	var out strings.Builder
+	for file, code := range crumbtrail.code {
+		var said strings.Builder
+		told := crumbtrail.told[file]
+		if told == nil {
+			told = map[int]bool{}
+			crumbtrail.told[file] = told
+			for line, name := range code.Names {
+				said.WriteString("FN:" + strconv.Itoa(line) + "," + name + "\n")
+			}
+			for i := 0; i < len(code.At); i += 2 {
+				said.WriteString("DA:" + strconv.Itoa(code.At[i]) + ",0\n")
+			}
+		}
+		for i := 0; i+1 < len(code.At); i += 2 {
+			line, column := uint32(code.At[i]), uint32(code.At[i+1])
+			if told[code.At[i]] {
+				continue
+			}
+			for _, unit := range ran[file] {
+				if (line > unit.StLine || line == unit.StLine && column >= unit.StCol) && (line < unit.EnLine || line == unit.EnLine && column < unit.EnCol) {
+					told[code.At[i]] = true
+					said.WriteString("DA:" + strconv.Itoa(code.At[i]) + ",1\n")
+					break
+				}
+			}
+		}
+		if said.Len() > 0 {
+			out.WriteString("SF:" + file + "\n" + said.String() + "end_of_record\n")
+		}
+	}
+	if out.Len() == 0 {
+		return
+	}
+	if to, err := os.OpenFile(crumbtrail.lines, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o666); err == nil {
+		to.WriteString(out.String())
+		to.Close()
+	}
 }
 
 // crumbtrailRan says which files ran since the counters were cleared.

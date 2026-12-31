@@ -1,6 +1,6 @@
 //go:build ignore
 
-// crumbtrail_build.go: what a check's build of a Go app needs so that the check knows which files each request ran, and which request a call
+// crumbtrail_build.go: what a check's build of a Go app needs so that the check knows which files each request ran, which changed lines, and which request a call
 // to an outside service is made for. Nothing is added to the app: Go counts which functions run, and its own `-overlay` puts
 // files_ran.go.txt beside net/http in this one build.
 //
@@ -23,6 +23,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 func must(err error) {
@@ -50,7 +51,7 @@ type file struct {
 
 // needs says of which other files each file of the module uses a constant, a shared value or a type, by name alone: a name that two things
 // share counts for both.
-func needs(module, dir string) map[string][]string {
+func needs(module, dir string, lines map[string]code) map[string][]string {
 	var files []*file
 	where := map[decl]string{}
 	inner := map[decl]map[decl]bool{}
@@ -72,6 +73,7 @@ func needs(module, dir string) map[string][]string {
 		if err != nil {
 			return nil
 		}
+		lines[path] = codeOf(set, tree)
 		under, _ := filepath.Rel(dir, filepath.Dir(path))
 		pkg := module
 		if under != "." {
@@ -146,6 +148,53 @@ func needs(module, dir string) map[string][]string {
 	return out
 }
 
+// code is where the bodies of a file's functions hold something that runs: the first name, number, text or word like return of each line, as line
+// and column one after the other, and the name of each function by the line it begins at.
+type code struct {
+	At    []int
+	Names map[int]string
+}
+
+func codeOf(set *token.FileSet, tree *ast.File) code {
+	first, out := map[int]int{}, code{Names: map[int]string{}}
+	at := func(line, column int) {
+		if was, ok := first[line]; !ok || column < was {
+			first[line] = column
+		}
+	}
+	mark := func(n ast.Node) {
+		from := set.PositionFor(n.Pos(), false)
+		at(from.Line, from.Column)
+		if text, ok := n.(*ast.BasicLit); ok && text.Kind == token.STRING {
+			for i, part := range strings.Split(text.Value, "\n") {
+				if i > 0 && strings.ContainsFunc(part, func(c rune) bool { return unicode.IsLetter(c) || unicode.IsDigit(c) }) {
+					at(from.Line+i, 1)
+				}
+			}
+		}
+	}
+	for _, top := range tree.Decls {
+		of, ok := top.(*ast.FuncDecl)
+		if !ok || of.Body == nil {
+			continue
+		}
+		out.Names[set.PositionFor(of.Pos(), false).Line] = of.Name.Name
+		ast.Inspect(of.Body, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.Ident, *ast.BasicLit, *ast.ReturnStmt, *ast.BranchStmt, *ast.GoStmt, *ast.DeferStmt, *ast.SelectStmt:
+				mark(n)
+			case *ast.FuncType:
+				return false // what a function takes and gives
+			}
+			return true
+		})
+	}
+	for line, column := range first {
+		out.At = append(out.At, line, column)
+	}
+	return out
+}
+
 func main() {
 	if len(os.Args) < 3 {
 		must(fmt.Errorf("name a folder, and then what go build is given"))
@@ -180,7 +229,8 @@ func main() {
 	hook, err := os.ReadFile(filepath.Join(filepath.Dir(me), "files_ran.go.txt"))
 	must(err)
 	must(os.WriteFile(filepath.Join(out, "files_ran.go"), []byte(strings.Replace(string(hook), "CRUMBTRAIL_BUILT", strconv.Quote(out), 1)), 0o644))
-	told, err := json.Marshal(map[string]any{"module": module, "dir": dir, "needs": needs(module, dir)})
+	lines := map[string]code{}
+	told, err := json.Marshal(map[string]any{"module": module, "dir": dir, "needs": needs(module, dir, lines), "lines": lines})
 	must(err)
 	must(os.WriteFile(filepath.Join(out, "needs.json"), told, 0o644))
 	replace[filepath.Join(root, "src", "net", "http", "crumbtrail_files_ran.go")] = filepath.Join(out, "files_ran.go")

@@ -6,6 +6,8 @@
 //   - On a private copy, during a check, a recorded request runs as the person who made it. That
 //     needs a key in CRUMBTRAIL_REPLAY_KEY, which the live app never has, and a mark that a check
 //     writes into the database of its copy. Without both, nothing here lets anybody in.
+//   - A request that an API key let in says the id of the key's row as well, never the key. On a
+//     private copy the same request is let in with that row again, as no recording holds the key.
 //
 // Nothing is stored, nobody is called, and a failure in here never fails a request.
 package middleware
@@ -66,8 +68,19 @@ func crumbtrailNames(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p, ok := PrincipalFrom(r); ok {
-		w.Header().Set("X-Crumbtrail-User", p.AccountID.String())
+		who := p.AccountID.String()
+		if key, ok := r.Context().Value(crumbtrailKey{}).(uuid.UUID); ok {
+			who += " #" + key.String()
+		}
+		w.Header().Set("X-Crumbtrail-User", who)
 	}
+}
+
+type crumbtrailKey struct{}
+
+// crumbtrailKeyUsed notes the row of the API key that let r in.
+func crumbtrailKeyUsed(r *http.Request, id uuid.UUID) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), crumbtrailKey{}, id))
 }
 
 // crumbtrailOnCopy reports whether the app's own database holds the mark of this key.
@@ -93,12 +106,28 @@ func crumbtrailRunAs(r *http.Request) (*http.Request, bool) {
 		subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Crumbtrail-Replay-Key")), []byte(crumbtrailCopy.key)) != 1 {
 		return r, false
 	}
-	id, err := uuid.Parse(r.Header.Get("X-Crumbtrail-Run-As"))
+	name, row, byKey := strings.Cut(r.Header.Get("X-Crumbtrail-Run-As"), "#")
+	id, err := uuid.Parse(strings.TrimSpace(name))
 	if err != nil || !crumbtrailOnCopy(r.Context()) {
 		return r, false
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
+	if byKey {
+		// As ever: a key that is revoked, out of date or somebody else's lets nobody in.
+		var key struct {
+			ID   uuid.UUID `db:"id"`
+			Kind string    `db:"kind"`
+		}
+		if err := crumbtrailCopy.db.GetContext(ctx, &key, `
+			SELECT k.id, a.kind FROM api_keys k JOIN accounts a ON a.id = k.account_id
+			WHERE k.id::text = $1 AND k.account_id = $2 AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > now()) AND a.deleted_at IS NULL`,
+			strings.TrimSpace(row), id); err != nil {
+			return r, false
+		}
+		p := Principal{AccountID: id, Kind: accountdom.Kind(key.Kind), Method: MethodAPIKey}
+		return withPrincipal(crumbtrailKeyUsed(r, key.ID), p, nil), true
+	}
 	var who struct {
 		Kind               string `db:"kind"`
 		Username           string `db:"username"`
