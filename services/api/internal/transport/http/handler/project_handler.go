@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -107,6 +108,30 @@ type ProjectHandler struct {
 	shortlist projectShortlist
 	// accessRequests backs the access request endpoints.
 	accessRequests projectAccessRequests
+	// stats keeps the last workspace numbers for workspaceStatsTTL.
+	stats statsCache
+}
+
+// workspaceStatsTTL is how long the numbers on the home page are served without counting again.
+const workspaceStatsTTL = 30 * time.Second
+
+// statsCache holds one answer of GetWorkspaceStats and when it was counted.
+type statsCache struct {
+	mu    sync.Mutex
+	at    time.Time
+	value dto.WorkspaceStatsResponse
+}
+
+func (c *statsCache) get() (dto.WorkspaceStatsResponse, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.value, !c.at.IsZero() && time.Since(c.at) < workspaceStatsTTL
+}
+
+func (c *statsCache) set(v dto.WorkspaceStatsResponse) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.at, c.value = time.Now(), v
 }
 
 // projectMemberFinder looks up the caller's active membership in a project.
@@ -375,6 +400,11 @@ func (h *ProjectHandler) GetWorkspaceStats(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	if stats, ok := h.stats.get(); ok {
+		presenter.OK(w, r, stats)
+		return
+	}
+
 	projectIDs, err := h.workspaceProjectIDs(r, accountID)
 	if err != nil {
 		presenter.Error(w, r, err)
@@ -445,6 +475,7 @@ func (h *ProjectHandler) GetWorkspaceStats(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	h.stats.set(stats)
 	presenter.OK(w, r, stats)
 }
 
