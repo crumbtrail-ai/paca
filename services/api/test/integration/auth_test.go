@@ -124,11 +124,7 @@ func (f *fakeRefreshStore) RecordFirstUse(_ context.Context, _ string, _ time.Du
 func (f *fakeRefreshStore) RevokeFamily(_ context.Context, _ string, _ time.Duration) error {
 	return nil
 }
-func (f *fakeRefreshStore) RevokeUser(_ context.Context, _ string, _ time.Duration) error {
-	return nil
-}
-
-func (f *fakeRefreshStore) IsFamilyRevoked(_ context.Context, _, _ string) (bool, error) {
+func (f *fakeRefreshStore) IsFamilyRevoked(_ context.Context, _ string) (bool, error) {
 	return false, nil
 }
 

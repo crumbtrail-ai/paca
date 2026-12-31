@@ -277,7 +277,7 @@ func authenticate(w http.ResponseWriter, r *http.Request, tm *jwttoken.Manager, 
 		presenter.Error(w, r, apierr.New(apierr.CodeTokenInvalid, "expected access token"))
 		return r, false
 	}
-	if tm.IsRevoked(r.Context(), claims.Subject, claims.FamilyID) {
+	if tm.IsRevoked(r.Context(), claims.FamilyID) {
 		// The session was signed out (logout, or ended from another device).
 		// Its access token is still validly signed until it expires, so the
 		// family's revocation flag is what ends it now.
