@@ -1145,16 +1145,9 @@ func applyCursorWhere(b *queryBuilder, cur *taskdom.TaskCursor, sort taskdom.Tas
 			b.whereClauses = append(b.whereClauses, fmt.Sprintf("(vtp.position IS NULL AND (tasks.created_at, tasks.id) > (%s, %s))", p1, p2))
 		}
 	case "importance":
-		imp := int64(*cur.SortNumVal)
-		p1 := b.placeholder()
-		b.args = append(b.args, imp)
-		p2 := b.placeholder()
-		b.args = append(b.args, imp)
-		p3 := b.placeholder()
-		b.args = append(b.args, ca)
-		p4 := b.placeholder()
-		b.args = append(b.args, id)
-		b.whereClauses = append(b.whereClauses, fmt.Sprintf("(importance < %s OR (importance = %s AND (created_at, id) > (%s, %s)))", p1, p2, p3, p4))
+		p := b.placeholder()
+		b.args = append(b.args, int64(*cur.SortNumVal))
+		b.whereClauses = append(b.whereClauses, fmt.Sprintf("(importance < %s)", p))
 	case "title":
 		t := *cur.SortStrVal
 		p1 := b.placeholder()
