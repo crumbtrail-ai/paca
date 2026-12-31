@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -31,7 +32,12 @@ func (r *ProjectShortlistRepository) SetStarred(ctx context.Context, accountID, 
 
 // RecordOpened remembers that the account opened a live project now.
 func (r *ProjectShortlistRepository) RecordOpened(ctx context.Context, accountID, projectID uuid.UUID) error {
-	return r.upsert(ctx, "last_opened_at", `NOW()`, accountID, projectID)
+	res, err := r.db.ExecContext(ctx, `
+		INSERT INTO project_shortlist (account_id, project_id, last_opened_at, open_count)
+		SELECT $1::uuid, id, NOW(), 1 FROM projects WHERE id = $2 AND deleted_at IS NULL
+		ON CONFLICT (account_id, project_id) DO UPDATE
+		SET last_opened_at = EXCLUDED.last_opened_at, open_count = project_shortlist.open_count + 1`, accountID, projectID)
+	return shortlistResult(res, err, "last_opened_at")
 }
 
 func (r *ProjectShortlistRepository) upsert(ctx context.Context, column, value string, args ...any) error {
@@ -39,6 +45,11 @@ func (r *ProjectShortlistRepository) upsert(ctx context.Context, column, value s
 		INSERT INTO project_shortlist (account_id, project_id, `+column+`)
 		SELECT $1::uuid, id, `+value+` FROM projects WHERE id = $2 AND deleted_at IS NULL
 		ON CONFLICT (account_id, project_id) DO UPDATE SET `+column+` = EXCLUDED.`+column, args...)
+	return shortlistResult(res, err, column)
+}
+
+// shortlistResult is ErrNotFound when no live project was written.
+func shortlistResult(res sql.Result, err error, column string) error {
 	if err != nil {
 		return fmt.Errorf("project shortlist repo: set %s: %w", column, err)
 	}
