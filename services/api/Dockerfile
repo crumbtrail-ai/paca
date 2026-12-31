@@ -5,7 +5,7 @@
 # regardless of TARGETPLATFORM, so multi-arch builds cross-compile natively
 # via GOOS/GOARCH instead of running the Go compiler under QEMU emulation for
 # arm64 — that emulation was the dominant cost in multi-platform CI builds.
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS builder
 
 WORKDIR /build
 
