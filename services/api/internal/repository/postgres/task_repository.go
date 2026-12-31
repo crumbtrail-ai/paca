@@ -2015,14 +2015,12 @@ func updateTaskTx(ctx context.Context, tx *sqlx.Tx, t *taskdom.Task) error {
 }
 
 // UpdateTaskAtomic implements taskdom.Repository — see its doc comment. The
-// SELECT ... FOR UPDATE locks id's row for the rest of the transaction, so
-// any concurrent UpdateTask/UpdateTaskAtomic call for the same id blocks
-// until this one commits or rolls back, instead of racing decide's read.
+// row is read, decided on and written in one transaction.
 func (r *TaskRepository) UpdateTaskAtomic(ctx context.Context, id uuid.UUID, decide func(current *taskdom.Task) (*taskdom.Task, error)) (*taskdom.Task, error) {
 	var result *taskdom.Task
 	err := WithTx(ctx, r.db, func(tx *sqlx.Tx) error {
 		var rec taskRecord
-		err := tx.GetContext(ctx, &rec, `SELECT `+taskCols+` FROM tasks WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, id.String())
+		err := tx.GetContext(ctx, &rec, `SELECT `+taskCols+` FROM tasks WHERE id = $1 AND deleted_at IS NULL`, id.String())
 		if errors.Is(err, sql.ErrNoRows) {
 			return taskdom.ErrTaskNotFound
 		}
@@ -2033,12 +2031,6 @@ func (r *TaskRepository) UpdateTaskAtomic(ctx context.Context, id uuid.UUID, dec
 		if err != nil {
 			return err
 		}
-		// Reads r.db (its own connection, outside tx) rather than tx — safe
-		// here specifically because every writer of task_assignees for this
-		// task goes through UpdateTask/UpdateTaskAtomic, both of which touch
-		// the now-locked tasks row in the same transaction as their
-		// syncTaskAssignees call; nothing can have changed task_assignees
-		// for this id without first taking the lock we're already holding.
 		if err := r.attachAssigneeIDs(ctx, []*taskdom.Task{current}); err != nil {
 			return err
 		}
