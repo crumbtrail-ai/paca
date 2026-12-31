@@ -1664,9 +1664,9 @@ func (r *TaskRepository) CountOpenTasksPerProject(ctx context.Context, projectID
 	}
 	if err := r.db.SelectContext(ctx, &rows, `
 		SELECT tasks.project_id, COUNT(*) AS count FROM tasks
-		JOIN task_statuses ts ON ts.id = tasks.status_id
-		WHERE tasks.deleted_at IS NULL AND ts.category != 'done' AND `+
-		strings.Join(b.whereClauses, " AND ")+`
+		WHERE tasks.deleted_at IS NULL
+		  AND tasks.status_id IN (SELECT id FROM task_statuses WHERE category != 'done')
+		  AND `+strings.Join(b.whereClauses, " AND ")+`
 		GROUP BY tasks.project_id`, b.args...); err != nil {
 		return nil, fmt.Errorf("task repo: count open tasks per project: %w", err)
 	}
@@ -1699,9 +1699,10 @@ func (r *TaskRepository) ListDistinctTags(ctx context.Context, projectID uuid.UU
 	}
 	var tags []string
 	query := `
-		SELECT DISTINCT tag
+		SELECT tag
 		FROM tasks, LATERAL jsonb_array_elements_text(tags) AS tag
 		WHERE ` + where + `
+		GROUP BY tag
 		ORDER BY tag ASC`
 	if err := r.db.SelectContext(ctx, &tags, query, b.args...); err != nil {
 		return nil, fmt.Errorf("task repo: list distinct tags: %w", err)
