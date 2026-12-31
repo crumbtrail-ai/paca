@@ -54,21 +54,17 @@ func (h *ProjectHandler) addOpenTaskCounts(r *http.Request, projects []dto.Proje
 		scope, ok := scopes[p.ID.String()]
 		return ok && scope.Unrestricted()
 	}
-	var countable []uuid.UUID
-	for _, p := range projects {
-		if readsAll(p) {
-			countable = append(countable, p.ID)
-		}
-	}
-	counts, err := h.openTasks.CountOpenTasksPerProject(r.Context(), countable)
-	if err != nil {
-		return err
-	}
 	for i := range projects {
-		if readsAll(projects[i]) {
-			count := counts[projects[i].ID]
-			projects[i].OpenTaskCount = &count
+		if !readsAll(projects[i]) {
+			continue
 		}
+		id := projects[i].ID
+		counts, err := h.openTasks.CountOpenTasksPerProject(r.Context(), []uuid.UUID{id})
+		if err != nil {
+			return err
+		}
+		count := counts[id]
+		projects[i].OpenTaskCount = &count
 	}
 	return nil
 }
