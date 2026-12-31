@@ -2,7 +2,7 @@
 # The API as a check of a change builds it (.crumbtrail/scan.json names this file). It is the image
 # of Dockerfile, except that Go counts which functions run, so that a check knows which files each
 # request ran. Never build the live image with it.
-FROM golang:1.26-alpine AS builder
+FROM golang:1.27-alpine AS builder
 
 # The same folders as in the repository: a check matches files by their path.
 WORKDIR /src/services/api
