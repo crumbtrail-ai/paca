@@ -89,7 +89,7 @@ function SearchPanel({ onDone }: { onDone: () => void }) {
 	const { t } = useTranslation("appShell");
 	const navigate = useNavigate();
 	const { hasPermission } = usePermissions();
-	const canManageUsers = hasPermission("users:write");
+	const canListUsers = hasPermission("users:read");
 
 	const [query, setQuery] = useState("");
 	const [debounced, setDebounced] = useState("");
@@ -247,7 +247,7 @@ function SearchPanel({ onDone }: { onDone: () => void }) {
 								key={person.id}
 								value={`person:${person.id}`}
 								onSelect={() => openPerson(person)}
-								disabled={!person.project_id && !canManageUsers}
+								disabled={!person.project_id && !canListUsers}
 								className="gap-3"
 							>
 								<EntityAvatar
