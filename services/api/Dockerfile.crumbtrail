@@ -1,0 +1,29 @@
+# syntax=docker/dockerfile:1
+# The API as a check of a change builds it (.crumbtrail/scan.json names this file). It is the image
+# of Dockerfile, except that Go counts which functions run, so that a check knows which files each
+# request ran. Never build the live image with it.
+FROM golang:1.26-alpine AS builder
+
+WORKDIR /build
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+RUN CGO_ENABLED=0 go run ./crumbtrail/crumbtrail_build.go /crumbtrail-built -o api ./cmd/api
+
+FROM alpine:3.21
+
+RUN apk add --no-cache ca-certificates tzdata su-exec
+RUN addgroup -S -g 101 app && adduser -S -u 100 app -G app
+
+WORKDIR /app
+
+COPY --from=builder /build/api .
+COPY --from=builder /crumbtrail-built/needs.json /crumbtrail-built/needs.json
+COPY docker-entrypoint.sh /usr/local/bin/
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh && chown app:app /app/api
+
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
+CMD ["./api"]

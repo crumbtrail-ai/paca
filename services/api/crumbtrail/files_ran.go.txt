@@ -1,0 +1,231 @@
+package http
+
+// Put beside Go's own net/http by a check's build alone (crumbtrail_build.go): writes down which files of the app each request ran, in the
+// folder CRUMBTRAIL_FILES_RAN_DIR names (docs/specs/app-piece-contract.md, part 4). Without that variable it does nothing. While requests
+// overlap, each is told with what the others ran as well: too many is safe, one missing is not.
+//
+// Beside that it tells CRUMBTRAIL_OUTSIDE_PROXY, which answers for the outside services, which request a call is made for: as the user of
+// the proxy, as the hooks of other languages do. A request goes along with its context and with every goroutine started for it, so a call
+// that is made in the background after the answer is told too.
+
+import (
+	"bytes"
+	"context"
+	"crypto/md5"
+	"encoding/hex"
+	"encoding/json"
+	icov "internal/coverage"
+	"internal/coverage/decodecounter"
+	"internal/coverage/decodemeta"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime/coverage"
+	"runtime/pprof"
+	"sort"
+	"strings"
+	"sync"
+	"unsafe"
+)
+
+type crumbtrailFunc struct{ pkg, fn uint32 }
+
+var crumbtrail struct {
+	sync.Mutex
+	dir   string
+	under int
+	of    map[crumbtrailFunc]string
+	// What a file of the app needs of others that no counter tells: their constants, shared values and types.
+	needs map[string][]string
+	// Files that ran before the first request: routes, settings. All requests stand on them.
+	first map[string]bool
+	ready bool
+}
+
+func init() {
+	crumbtrail.dir = os.Getenv("CRUMBTRAIL_FILES_RAN_DIR")
+	if crumbtrailOutside != "" {
+		// Requests would share one HTTP/2 connection to a service, and all its calls would count for the first of them.
+		os.Setenv("GODEBUG", strings.TrimPrefix(os.Getenv("GODEBUG")+",http2client=0", ","))
+	}
+}
+
+var crumbtrailOutside = strings.TrimSuffix(os.Getenv("CRUMBTRAIL_OUTSIDE_PROXY"), "/")
+
+type crumbtrailKey struct{}
+
+// Which request the goroutines with these labels work for: Go hands the labels of a goroutine on to those it starts.
+var crumbtrailLabels sync.Map
+
+//go:linkname crumbtrailLabelsNow runtime/pprof.runtime_getProfLabel
+func crumbtrailLabelsNow() unsafe.Pointer
+
+// crumbtrailGoes marks what the request sets going, until what it returns is called.
+func crumbtrailGoes(r *Request, id string) func() {
+	r.ctx = context.WithValue(r.Context(), crumbtrailKey{}, id)
+	pprof.SetGoroutineLabels(pprof.WithLabels(r.ctx, pprof.Labels("crumbtrail", id)))
+	crumbtrailLabels.Store(crumbtrailLabelsNow(), id)
+	return func() { pprof.SetGoroutineLabels(context.Background()) }
+}
+
+// crumbtrailCaller is the proxy a call goes to, with the request it is made for. Go keeps the connections of each apart.
+func crumbtrailCaller(r *Request, proxy *url.URL) *url.URL {
+	if proxy == nil || proxy.User != nil || crumbtrailOutside == "" || strings.TrimSuffix(proxy.String(), "/") != crumbtrailOutside {
+		return proxy
+	}
+	id, _ := r.Context().Value(crumbtrailKey{}).(string)
+	if id == "" {
+		if by, ok := crumbtrailLabels.Load(crumbtrailLabelsNow()); ok {
+			id = by.(string)
+		}
+	}
+	if id == "" {
+		return proxy
+	}
+	named := *proxy
+	named.User = url.UserPassword(id, "x")
+	return &named
+}
+
+func crumbtrailServe(h Handler, w ResponseWriter, r *Request) {
+	ids := strings.Split(strings.Join(r.Header.Values("X-Crumbtrail-Request"), ","), ",")
+	id := strings.TrimSpace(ids[len(ids)-1])
+	if crumbtrailOutside != "" && id != "" {
+		defer crumbtrailGoes(r, id)()
+	}
+	if crumbtrail.dir == "" {
+		h.ServeHTTP(w, r)
+		return
+	}
+	crumbtrail.Lock()
+	if !crumbtrail.ready {
+		crumbtrail.ready = true
+		crumbtrailBegin()
+	}
+	if crumbtrail.under == 0 {
+		coverage.ClearCounters()
+	}
+	crumbtrail.under++
+	crumbtrail.Unlock()
+	defer func() {
+		crumbtrail.Lock()
+		defer crumbtrail.Unlock()
+		crumbtrail.under--
+		if id != "" && !strings.ContainsAny(id, " /\\\n") {
+			crumbtrailWrite(id, crumbtrailRan())
+		}
+	}()
+	h.ServeHTTP(w, r)
+}
+
+// crumbtrailBegin reads which function lies in which file, and what ran so far.
+func crumbtrailBegin() {
+	crumbtrail.of, crumbtrail.first = map[crumbtrailFunc]string{}, map[string]bool{}
+	var told struct {
+		Module, Dir string
+		Needs       map[string][]string
+	}
+	if text, err := os.ReadFile(filepath.Join(CRUMBTRAIL_BUILT, "needs.json")); err != nil || json.Unmarshal(text, &told) != nil {
+		return
+	}
+	crumbtrail.needs = told.Needs
+	at, err := os.MkdirTemp("", "crumbtrail-")
+	if err != nil {
+		return
+	}
+	defer os.RemoveAll(at)
+	if coverage.WriteMetaDir(at) != nil {
+		return
+	}
+	names, _ := filepath.Glob(filepath.Join(at, "covmeta.*"))
+	if len(names) != 1 {
+		return
+	}
+	f, err := os.Open(names[0])
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	meta, err := decodemeta.NewCoverageMetaFileReader(f, nil)
+	if err != nil {
+		return
+	}
+	for p := uint32(0); p < uint32(meta.NumPackages()); p++ {
+		pkg, _, err := meta.GetPackageDecoder(p, nil)
+		if err != nil {
+			return
+		}
+		for n := uint32(0); n < pkg.NumFuncs(); n++ {
+			var one icov.FuncDesc
+			if pkg.ReadFunc(n, &one) != nil {
+				return
+			}
+			file := one.Srcfile
+			if rest, ok := strings.CutPrefix(file, told.Module+"/"); ok {
+				file = filepath.Join(told.Dir, filepath.FromSlash(rest))
+			}
+			crumbtrail.of[crumbtrailFunc{p, n}] = file
+		}
+	}
+	crumbtrail.first = crumbtrailRan()
+}
+
+// crumbtrailRan says which files ran since the counters were cleared.
+func crumbtrailRan() map[string]bool {
+	files := map[string]bool{}
+	for file := range crumbtrail.first {
+		files[file] = true
+	}
+	var held bytes.Buffer
+	if coverage.WriteCounters(&held) != nil {
+		return files
+	}
+	read, err := decodecounter.NewCounterDataReader("counters", bytes.NewReader(held.Bytes()))
+	if err != nil {
+		return files
+	}
+	for {
+		var one decodecounter.FuncPayload
+		if ok, err := read.NextFunc(&one); err != nil || !ok {
+			break
+		}
+		for _, n := range one.Counters {
+			if n == 0 {
+				continue
+			}
+			if file := crumbtrail.of[crumbtrailFunc{one.PkgIdx, one.FuncIdx}]; file != "" && !files[file] {
+				files[file] = true
+				for _, other := range crumbtrail.needs[file] {
+					files[other] = true
+				}
+			}
+			break
+		}
+	}
+	return files
+}
+
+func crumbtrailWrite(id string, files map[string]bool) {
+	if len(files) == 0 {
+		return
+	}
+	all := make([]string, 0, len(files))
+	for file := range files {
+		all = append(all, file+"\n")
+	}
+	sort.Strings(all)
+	text := []byte(strings.Join(all, ""))
+	sum := md5.Sum(text)
+	name := hex.EncodeToString(sum[:])
+	set := filepath.Join(crumbtrail.dir, name+".set")
+	if _, err := os.Stat(set); err != nil {
+		part := set + "." + strings.ReplaceAll(id, ".", "-")
+		if os.WriteFile(part, text, 0o666) != nil || os.Rename(part, set) != nil {
+			return
+		}
+	}
+	if log, err := os.OpenFile(filepath.Join(crumbtrail.dir, "ran.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o666); err == nil {
+		log.WriteString(id + " " + name + "\n")
+		log.Close()
+	}
+}
