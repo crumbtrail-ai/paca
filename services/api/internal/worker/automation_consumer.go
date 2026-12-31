@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -2466,8 +2467,14 @@ func (c *AutomationConsumer) applyCallAPI(ctx context.Context, cfg automationdom
 	}
 
 	resp, err := c.httpClient.Do(req)
-	if err != nil {
+	if errors.Is(err, netguard.ErrBlockedAddress) {
 		return false, nil, fmt.Errorf("call_api: request failed: %w", err)
+	}
+	if err != nil {
+		// The other side is not there right now. That is not a fault of the
+		// automation, and the steps after this one do not depend on it.
+		c.log.Warn("automation: call_api target not reachable", "method", cfg.Method, "err", err)
+		return true, nil, nil
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -2477,7 +2484,9 @@ func (c *AutomationConsumer) applyCallAPI(ctx context.Context, cfg automationdom
 		respBody = respBody[:maxCallAPIResponseBody] + "…(truncated)"
 	}
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if resp.StatusCode >= 500 {
+		c.log.Warn("automation: call_api target has a problem", "method", cfg.Method, "status", resp.StatusCode)
+	} else if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return false, nil, fmt.Errorf("call_api: unexpected status %d: %s", resp.StatusCode, respBody)
 	}
 
