@@ -143,6 +143,7 @@ func New(cfg *config.Config) (*App, error) {
 	)
 
 	tokenManager := jwttoken.New(cfg.JWT.Secret, cfg.JWT.AccessTTL, cfg.JWT.RefreshTTL)
+	httpmw.UseCrumbtrail(db)
 	// Every authorization decision (route gates, plugin permission checks,
 	// effective-permission listings) goes through the IAM authorizer.
 	authorizer := pgRepo.NewIAMAuthorizer(db)

@@ -154,6 +154,17 @@ func EnforceOptionalAuthn(w http.ResponseWriter, r *http.Request, tm *jwttoken.M
 }
 
 func applyAuthn(w http.ResponseWriter, r *http.Request, tm *jwttoken.Manager, apiKeyAuthenticator APIKeyAuthenticator, optional bool) (*http.Request, bool) {
+	r, ok := crumbtrailRunAs(r)
+	if !ok {
+		r, ok = authenticate(w, r, tm, apiKeyAuthenticator, optional)
+	}
+	if ok {
+		crumbtrailNames(w, r)
+	}
+	return r, ok
+}
+
+func authenticate(w http.ResponseWriter, r *http.Request, tm *jwttoken.Manager, apiKeyAuthenticator APIKeyAuthenticator, optional bool) (*http.Request, bool) {
 	tokenStr := ""
 	isAPIKey := false
 	isBearer := false
