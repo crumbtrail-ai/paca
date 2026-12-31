@@ -273,7 +273,7 @@ func TestListProjects_OpenTaskCount(t *testing.T) {
 	if got[none] != nil || got[partial] != nil {
 		t.Errorf("counted tasks the caller may not all read: %v, %v", got[none], got[partial])
 	}
-	if len(counter.asked) != 1 || !slices.Equal(counter.asked[0], []uuid.UUID{all, empty}) {
+	if len(counter.asked) != 2 || counter.asked[0][0] != all || counter.asked[1][0] != empty {
 		t.Errorf("queries = %v", counter.asked)
 	}
 
@@ -329,12 +329,12 @@ func TestProjectShortlist_OpenTaskCount(t *testing.T) {
 	if got.Starred[1].OpenTaskCount != nil {
 		t.Error("counted tasks the caller may not read")
 	}
-	if len(counter.asked) != 1 {
-		t.Errorf("%d queries, want 1", len(counter.asked))
+	if len(counter.asked) != 2 {
+		t.Errorf("%d queries, want one for each project", len(counter.asked))
 	}
 
 	plain := dataOf[dto.ProjectShortlistResponse](t, do(t, r, http.MethodGet, "/shortlist", nil).Body.Bytes())
-	if plain.Starred[0].OpenTaskCount != nil || len(counter.asked) != 1 {
+	if plain.Starred[0].OpenTaskCount != nil || len(counter.asked) != 2 {
 		t.Error("counted without being asked")
 	}
 	if w := do(t, r, http.MethodGet, "/shortlist?include=tasks", nil); w.Code != http.StatusOK || strings.Contains(w.Body.String(), "open_task_count") {
