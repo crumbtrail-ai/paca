@@ -1,0 +1,194 @@
+# Our own installation, built from this repository: `docker compose up -d --build`.
+# The keys stand in .env (not committed); deploy/outside/env.example names them.
+name: paca
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: paca
+      POSTGRES_USER: paca
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U paca -d paca"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    restart: unless-stopped
+    environment:
+      VALKEY_PASSWORD: ${VALKEY_PASSWORD:?set it in .env}
+    command: ["sh", "-c", "exec valkey-server --appendonly yes --requirepass \"$$VALKEY_PASSWORD\""]
+    volumes:
+      - valkey_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$VALKEY_PASSWORD" valkey-cli ping | grep -q PONG']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  rustfs-init:
+    image: rustfs/rustfs:1.0.7
+    user: root
+    entrypoint: ["/bin/sh", "-c", "chown -R 10001:10001 /data/rustfs0"]
+    volumes:
+      - rustfs_data:/data/rustfs0
+
+  rustfs:
+    image: rustfs/rustfs:1.0.7
+    restart: unless-stopped
+    depends_on:
+      rustfs-init: { condition: service_completed_successfully }
+    environment:
+      RUSTFS_ACCESS_KEY: ${STORAGE_ACCESS_KEY_ID:?set it in .env}
+      RUSTFS_SECRET_KEY: ${STORAGE_SECRET_ACCESS_KEY:?set it in .env}
+      RUSTFS_VOLUMES: /data/rustfs0
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+    volumes:
+      - rustfs_data:/data/rustfs0
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Answers for the services outside: the company's sign-in, the git host, the agent service.
+  outside:
+    build: ./deploy/outside
+    image: paca-outside:live
+    restart: unless-stopped
+    environment:
+      PUBLIC_BASE: "http://localhost:${OUTSIDE_PORT:-20402}"
+    ports:
+      - "${OUTSIDE_PORT:-20402}:80"
+    networks:
+      default: {}
+      internet:
+        aliases: [hooks.example.com]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/health"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build:
+      context: ./services/api
+      args: { GOMAXPROCS: 8, GOMEMLIMIT: 6GiB, GOBUILD_P: 8 }
+    image: paca:live
+    restart: unless-stopped
+    environment:
+      ENV: production
+      PORT: 8080
+      DATABASE_URL: postgres://paca:${POSTGRES_PASSWORD}@postgres:5432/paca?sslmode=disable
+      REDIS_URL: redis://:${VALKEY_PASSWORD}@valkey:6379/0
+      JWT_SECRET: ${JWT_SECRET:?set it in .env}
+      JWT_ACCESS_TTL: 15m
+      COOKIE_SECURE: "false"
+      AUTH_RATE_LIMIT_PER_MINUTE: 120
+      AUTOMATION_RUN_RETENTION_DAYS: 14
+      TRUSTED_PROXY_HOPS: 1
+      ADMIN_USERNAME: admin
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set it in .env}
+      STORAGE_PROVIDER: rustfs
+      STORAGE_ENDPOINT: rustfs:9000
+      STORAGE_PUBLIC_URL: ${PUBLIC_URL:-http://localhost:20400}/storage
+      STORAGE_REGION: us-east-1
+      STORAGE_BUCKET: paca
+      STORAGE_ACCESS_KEY_ID: ${STORAGE_ACCESS_KEY_ID}
+      STORAGE_SECRET_ACCESS_KEY: ${STORAGE_SECRET_ACCESS_KEY}
+      STORAGE_USE_SSL: "false"
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?set it in .env}
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:20400}
+      SSO_PRIVATE_HOSTS: outside
+      JEV_PRIVATE_HOSTS: outside
+      PLUGINS_STORE: local
+      PLUGINS_WASM_DIR: /plugins
+      PLUGINS_FRONTEND_DIR: /plugins-frontend
+      PLUGINS_MCP_DIR: /plugins-mcp
+      PLUGINS_SKILLS_DIR: /plugins-skills
+      AI_AGENT_URL: http://outside/agent-runner
+      AI_AGENT_INTERNAL_KEY: ${INTERNAL_API_KEY:-}
+      RELEASE_UPSTREAM_REPO: crumbtrail-ai/paca
+    networks: [default, internet]
+    ports:
+      - "${API_PORT:-20401}:8080"
+    volumes:
+      - backend_plugins:/plugins
+      - frontend_plugins:/plugins-frontend
+      - mcp_plugins:/plugins-mcp
+      - skills_plugins:/plugins-skills
+    depends_on:
+      postgres: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+      rustfs: { condition: service_healthy }
+      outside: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/api/healthz"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 40s
+
+  web:
+    build: ./apps/web
+    image: paca-web:live
+    restart: unless-stopped
+    depends_on: [api]
+
+  realtime:
+    build: ./services/realtime
+    image: paca-realtime:live
+    restart: unless-stopped
+    environment:
+      PORT: 3001
+      NODE_ENV: production
+      API_URL: http://api:8080
+      REDIS_URL: redis://:${VALKEY_PASSWORD}@valkey:6379/0
+      CORS_ORIGINS: ${PUBLIC_URL:-http://localhost:20400}
+      LOG_LEVEL: info
+    depends_on:
+      api: { condition: service_healthy }
+
+  gateway:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "${GATEWAY_PORT:-20400}:80"
+    environment:
+      SITE_ADDRESS: ":80"
+      PLUGINS_STORE: local
+      MCP_REMOTE: "off"
+      TRUSTED_PROXIES: ""
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - frontend_plugins:/var/www/plugins:ro
+      - mcp_plugins:/var/www/plugins-mcp:ro
+      - skills_plugins:/var/www/plugins-skills:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [api, web, realtime]
+
+networks:
+  default: {}
+  # Automations refuse to call private addresses, so the stand-in for the internet has a public-looking one.
+  internet:
+    ipam:
+      config:
+        - subnet: 25.204.0.0/24
+
+volumes:
+  postgres_data:
+  valkey_data:
+  rustfs_data:
+  backend_plugins:
+  frontend_plugins:
+  mcp_plugins:
+  skills_plugins:
+  caddy_data:
+  caddy_config:
