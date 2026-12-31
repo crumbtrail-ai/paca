@@ -1897,7 +1897,7 @@ func TestApplyCallAPI_SuccessRecordsStatusAndBody(t *testing.T) {
 
 func TestApplyCallAPI_NonSuccessStatusIsAnError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
+		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte("boom"))
 	}))
 	defer server.Close()
@@ -1911,12 +1911,12 @@ func TestApplyCallAPI_NonSuccessStatusIsAnError(t *testing.T) {
 	if applied {
 		t.Fatal("expected applied=false on error")
 	}
-	if !strings.Contains(err.Error(), "500") {
+	if !strings.Contains(err.Error(), "404") {
 		t.Fatalf("expected error to mention the status code, got %v", err)
 	}
 }
 
-func TestApplyCallAPI_NetworkErrorIsAnError(t *testing.T) {
+func TestApplyCallAPI_GoesOnWhenTheTargetIsDown(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	closedURL := server.URL
 	server.Close() // guarantees connection refused
@@ -1924,8 +1924,8 @@ func TestApplyCallAPI_NetworkErrorIsAnError(t *testing.T) {
 	c := newTestConsumer(&fakeTaskUpdater{})
 	c.httpClient = http.DefaultClient
 	_, _, err := c.applyCallAPI(context.Background(), automationdom.ActionConfig{Method: "GET", URL: closedURL}, nil)
-	if err == nil {
-		t.Fatal("expected an error for a request that fails at the network level")
+	if err != nil {
+		t.Fatalf("a target that is not there must not stop the automation, got %v", err)
 	}
 }
 
