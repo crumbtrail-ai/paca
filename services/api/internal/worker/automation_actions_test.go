@@ -326,10 +326,10 @@ func TestLinkTasks_DirectionMappingAndDuplicates(t *testing.T) {
 func TestTriggerMatches_FieldChanged(t *testing.T) {
 	c := newTestConsumer(nil)
 	node := &automationdom.Node{Kind: automationdom.KindTrigger, Type: string(automationdom.TriggerFieldChanged), Config: json.RawMessage(`{"field":"sprint"}`)}
-	if !c.triggerMatches(node, &taskdom.Task{}, nil, []string{"title", "sprint"}) {
+	if !c.triggerMatches(node, &taskdom.Task{}, []string{"title", "sprint"}) {
 		t.Fatal("sprint change should match")
 	}
-	if c.triggerMatches(node, &taskdom.Task{}, nil, []string{"title"}) {
+	if c.triggerMatches(node, &taskdom.Task{}, []string{"title"}) {
 		t.Fatal("an unrelated change must not match")
 	}
 }
