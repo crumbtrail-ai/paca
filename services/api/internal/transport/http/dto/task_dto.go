@@ -446,13 +446,16 @@ type TaskResponse struct {
 	Importance   int             `json:"importance"`
 	StoryPoints  *int            `json:"story_points,omitempty"`
 	AssigneeIDs  []uuid.UUID     `json:"assignee_ids"`
-	ReporterID   *uuid.UUID      `json:"reporter_id,omitempty"`
-	CustomFields map[string]any  `json:"custom_fields"`
-	StartDate    *time.Time      `json:"start_date,omitempty"`
-	DueDate      *time.Time      `json:"due_date,omitempty"`
-	Tags         []string        `json:"tags"`
-	ViewPosition *float64        `json:"view_position,omitempty"`
-	ViewGroupKey *string         `json:"view_group_key,omitempty"`
+	// AssigneeCount is how many people the task is assigned to, for lists that
+	// show "+3" and do not need to know who.
+	AssigneeCount int            `json:"assignee_count"`
+	ReporterID    *uuid.UUID     `json:"reporter_id,omitempty"`
+	CustomFields  map[string]any `json:"custom_fields"`
+	StartDate     *time.Time     `json:"start_date,omitempty"`
+	DueDate       *time.Time     `json:"due_date,omitempty"`
+	Tags          []string       `json:"tags"`
+	ViewPosition  *float64       `json:"view_position,omitempty"`
+	ViewGroupKey  *string        `json:"view_group_key,omitempty"`
 	// SubtaskCount / SubtaskDoneCount are direct-child aggregates, present on
 	// list responses only (absent means "not computed or none").
 	SubtaskCount     int       `json:"subtask_count,omitempty"`
@@ -500,6 +503,7 @@ func TaskFromEntity(t *taskdom.Task) TaskResponse {
 		Importance:       t.Importance,
 		StoryPoints:      t.StoryPoints,
 		AssigneeIDs:      assigneeIDs,
+		AssigneeCount:    len(assigneeIDs),
 		ReporterID:       t.ReporterID,
 		CustomFields:     cf,
 		StartDate:        t.StartDate,
