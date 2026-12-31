@@ -1032,7 +1032,7 @@ func (r *AutomationRepository) ListDueDateCandidates(ctx context.Context) ([]aut
 		WHERE n.kind = 'trigger' AND n.type = 'due_date_reached'
 		  AND a.status = 'active' AND a.deleted_at IS NULL
 		  AND t.deleted_at IS NULL AND t.due_date IS NOT NULL
-		  AND t.due_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - (COALESCE((n.config->>'due_date_offset_minutes')::int, 0) || ' minutes')::interval
+		  AND t.due_date = ((CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - (COALESCE((n.config->>'due_date_offset_minutes')::int, 0) || ' minutes')::interval)::date
 		  AND NOT EXISTS (
 		      SELECT 1 FROM automation_due_date_fires f WHERE f.node_id = n.id AND f.task_id = t.id
 		  )`
